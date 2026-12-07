@@ -1,437 +1,170 @@
-// src/services/generateSalarySlip.ts
-
 import PDFDocument from "pdfkit";
-
-import {
-  Document,
-  Packer,
-  Paragraph,
-  TextRun,
-} from "docx";
+import { Document, Packer, Paragraph, TextRun } from "docx";
 
 import fs from "fs";
 import path from "path";
+import os from "os";
 
 import { encrypt } from "../utils/encryption";
-
 import templates from "../../templates";
-
-// ✅ STORAGE SERVICE
-import {
-  uploadToCentralStorage,
-} from "./uploadfileService";
+import { uploadToCentralStorage } from "./uploadfileService";
 
 // ================= TEMPLATE SELECTOR =================
-function selectTemplateByName(
-  name?: string
-) {
+function selectTemplateByName(name?: string) {
   if (!name) return null;
 
-  const key = name
-    .trim()
-    .toLowerCase();
+  const key = name.trim().toLowerCase();
 
-  const exact =
-    Object.entries(
-      templates
-    ).find(
-      ([tplName]) =>
-        tplName.toLowerCase() ===
-        key
-    );
+  const exact = Object.entries(templates).find(
+    ([tplName]) => tplName.toLowerCase() === key,
+  );
 
   if (exact) return exact[1];
 
-  const aliasMap: Record<
-    string,
-    string
-  > = {
-    standard:
-      "standardSalaryTemplate",
-
-    executive:
-      "executiveSalaryTemplate",
+  const aliasMap: Record<string, string> = {
+    standard: "standardSalaryTemplate",
+    executive: "executiveSalaryTemplate",
   };
 
-  if (
-    aliasMap[key] &&
-    templates[
-      aliasMap[key]
-    ]
-  ) {
-    return templates[
-      aliasMap[key]
-    ];
+  if (aliasMap[key] && templates[aliasMap[key]]) {
+    return templates[aliasMap[key]];
   }
 
   return null;
 }
 
 // ================= MAIN FUNCTION =================
-export const createSalarySlip =
-  async (
-    salary: any,
-    employee: any,
-    templateName: string
-  ): Promise<{
-    pdf?: string;
-    docx?: string;
-  }> => {
+export const createSalarySlip = async (
+  salary: any,
+  employee: any,
+  templateName: string,
+): Promise<{ pdf?: string; docx?: string }> => {
+  console.log("createSalarySlip START");
 
-    console.log(
-      "🚀 createSalarySlip START"
-    );
+  const filename = `SalarySlip-${employee.name}-${salary.month}-${Date.now()}`;
 
-    const filename = `SalarySlip-${
-      employee.name
-    }-${
-      salary.month
-    }-${Date.now()}`;
+  // Create a unique temporary directory inside OS /tmp
+  const tmpDir = await fs.promises.mkdtemp(
+    path.join(os.tmpdir(), "salary-slip-"),
+  );
 
-    console.log(
-      "📄 Filename:",
-      filename
-    );
+  const pdfPath = path.join(tmpDir, `${filename}.pdf`);
+  const docxPath = path.join(tmpDir, `${filename}.docx`);
 
-    // ================= TMP DIR =================
-    const tmpDir = path.join(
-      __dirname,
-      "..",
-      "..",
-      "tmp"
-    );
+  console.log("TEMP DIRECTORY:", tmpDir);
 
-    if (
-      !fs.existsSync(tmpDir)
-    ) {
-      fs.mkdirSync(tmpDir, {
-        recursive: true,
-      });
-    }
+  const urls: { pdf?: string; docx?: string } = {};
 
-    const pdfPath = path.join(
-      tmpDir,
-      `${filename}.pdf`
-    );
-
-    const docxPath = path.join(
-      tmpDir,
-      `${filename}.docx`
-    );
-
-    console.log(
-      "📄 PDF PATH:",
-      pdfPath
-    );
-
-    console.log(
-      "📄 DOCX PATH:",
-      docxPath
-    );
-
+  try {
     // ================= TEMPLATE =================
-    console.log(
-      "📄 Selecting template..."
-    );
-
     const templateFn =
-      selectTemplateByName(
-        templateName
-      ) ||
-      templates[
-        "standardSalaryTemplate"
-      ];
+      selectTemplateByName(templateName) || templates["standardSalaryTemplate"];
 
-    console.log(
-      "✅ Template selected"
-    );
+    const content = templateFn({ employee, salary });
 
-    const content =
-      templateFn({
-        employee,
-        salary,
-      });
+    // ================= PDF GENERATION =================
+    console.log("Generating PDF...");
 
-    console.log(
-      "✅ Template generated"
-    );
+    const pdfDoc = new PDFDocument({
+      autoFirstPage: true,
+    });
 
-    // ================= PDF =================
-    try {
+    const pdfStream = fs.createWriteStream(pdfPath);
 
-      console.log(
-        "📄 Generating PDF..."
-      );
+    pdfDoc.pipe(pdfStream);
 
-      const pdfDoc =
-        new PDFDocument({
-          autoFirstPage: true,
-        });
+    pdfDoc.fontSize(12).text(content, {
+      align: "left",
+    });
 
-      const pdfStream =
-        fs.createWriteStream(
-          pdfPath
-        );
+    const pdfFinished = new Promise<void>((resolve, reject) => {
+      pdfStream.on("finish", resolve);
+      pdfStream.on("error", reject);
+      pdfDoc.on("error", reject);
+    });
 
-      pdfDoc.pipe(pdfStream);
+    pdfDoc.end();
 
-      pdfDoc
-        .fontSize(12)
-        .text(content, {
-          align: "left",
-        });
+    await pdfFinished;
 
-      pdfDoc.end();
+    console.log("PDF generated successfully");
 
-      await new Promise<void>(
-        (
-          resolve,
-          reject
-        ) => {
+    // ================= DOCX GENERATION =================
+    console.log("Generating DOCX...");
 
-          pdfStream.on(
-            "finish",
-            () => {
+    const doc = new Document({
+      sections: [
+        {
+          children: content.split("\n").map(
+            (line) =>
+              new Paragraph({
+                children: [
+                  new TextRun({
+                    text: line.trim(),
+                    size: 24,
+                  }),
+                ],
+              }),
+          ),
+        },
+      ],
+    });
 
-              console.log(
-                "✅ PDF generated"
-              );
+    const buffer = await Packer.toBuffer(doc);
 
-              resolve();
-            }
-          );
+    await fs.promises.writeFile(docxPath, buffer);
 
-          pdfStream.on(
-            "error",
-            (err) => {
+    console.log("DOCX generated successfully");
 
-              reject(err);
-            }
-          );
-        }
-      );
+    // ================= PDF UPLOAD =================
+    console.log("Uploading PDF to File Service...");
 
-    } catch (err: any) {
+    const pdfBuffer = await fs.promises.readFile(pdfPath);
 
-      console.log(
-        "❌ PDF ERROR"
-      );
+    const uploadedPdf = await uploadToCentralStorage({
+      buffer: pdfBuffer,
+      originalname: `${filename}.pdf`,
+      mimetype: "application/pdf",
+    } as any);
 
-      throw new Error(
-        "PDF generation failed: " +
-          err.message
-      );
-    }
+    urls.pdf = encrypt(uploadedPdf.fileId);
 
-    // ================= DOCX =================
-    try {
+    console.log("PDF uploaded successfully");
 
-      console.log(
-        "📄 Generating DOCX..."
-      );
+    // ================= DOCX UPLOAD =================
+    console.log("Uploading DOCX to File Service...");
 
-      const doc =
-        new Document({
-          sections: [
-            {
-              children:
-                content
-                  .split("\n")
-                  .map(
-                    (line) =>
-                      new Paragraph(
-                        {
-                          children:
-                            [
-                              new TextRun({
-                                text:
-                                  line.trim(),
+    const docxBuffer = await fs.promises.readFile(docxPath);
 
-                                size:
-                                  24,
-                              }),
-                            ],
-                        }
-                      )
-                  ),
-            },
-          ],
-        });
+    const uploadedDocx = await uploadToCentralStorage({
+      buffer: docxBuffer,
+      originalname: `${filename}.docx`,
+      mimetype:
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    } as any);
 
-      const buffer =
-        await Packer.toBuffer(
-          doc
-        );
+    urls.docx = encrypt(uploadedDocx.fileId);
 
-      fs.writeFileSync(
-        docxPath,
-        buffer
-      );
-
-      console.log(
-        "✅ DOCX generated"
-      );
-
-    } catch (err: any) {
-
-      console.log(
-        "❌ DOCX ERROR"
-      );
-
-      throw new Error(
-        "DOCX generation failed: " +
-          err.message
-      );
-    }
-
-    // ================= UPLOAD =================
-    const urls: {
-      pdf?: string;
-      docx?: string;
-    } = {};
-
-    try {
-
-      // ================= PDF =================
-      console.log(
-        "☁️ Uploading PDF..."
-      );
-
-      const pdfBuffer =
-        fs.readFileSync(
-          pdfPath
-        );
-
-      const uploadedPdf =
-        await uploadToCentralStorage(
-          {
-            buffer:
-              pdfBuffer,
-
-            originalname:
-              `${filename}.pdf`,
-
-            mimetype:
-              "application/pdf",
-          } as any
-        );
-
-      console.log(
-        "✅ PDF Uploaded:",
-        uploadedPdf
-      );
-
-      urls.pdf = encrypt(
-        uploadedPdf.fileId
-      );
-
-      console.log(
-        "🔐 PDF encrypted"
-      );
-
-      // ================= DOCX =================
-      console.log(
-        "☁️ Uploading DOCX..."
-      );
-
-      const docxBuffer =
-        fs.readFileSync(
-          docxPath
-        );
-
-      const uploadedDocx =
-        await uploadToCentralStorage(
-          {
-            buffer:
-              docxBuffer,
-
-            originalname:
-              `${filename}.docx`,
-
-            mimetype:
-              "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-          } as any
-        );
-
-      console.log(
-        "✅ DOCX Uploaded:",
-        uploadedDocx
-      );
-
-      urls.docx =
-        encrypt(
-          uploadedDocx.fileId
-        );
-
-      console.log(
-        "🔐 DOCX encrypted"
-      );
-
-      // ================= CLEANUP =================
-      try {
-
-        if (
-          fs.existsSync(
-            pdfPath
-          )
-        ) {
-
-          fs.unlinkSync(
-            pdfPath
-          );
-        }
-
-        if (
-          fs.existsSync(
-            docxPath
-          )
-        ) {
-
-          fs.unlinkSync(
-            docxPath
-          );
-        }
-
-        console.log(
-          "🗑️ TEMP FILES DELETED"
-        );
-
-      } catch (
-        deleteError
-      ) {
-
-        console.log(
-          "⚠️ TEMP DELETE ERROR"
-        );
-
-        console.log(
-          deleteError
-        );
-      }
-
-      console.log(
-        "✅ Salary Slip Upload Completed"
-      );
-
-    } catch (err: any) {
-
-      console.log(
-        "❌ UPLOAD ERROR"
-      );
-
-      console.log(err);
-
-      throw new Error(
-        "Salary slip upload failed: " +
-          err.message
-      );
-    }
-
-    console.log(
-      "🎉 createSalarySlip FINISHED"
-    );
+    console.log("DOCX uploaded successfully");
 
     return urls;
-  };
+  } catch (error: any) {
+    console.error("Salary slip generation/upload failed:", error);
+
+    throw new Error(`Salary slip generation/upload failed: ${error.message}`);
+  } finally {
+    // Always remove temporary files, even if upload fails
+    try {
+      await fs.promises.rm(tmpDir, {
+        recursive: true,
+        force: true,
+      });
+
+      console.log("Temporary salary files deleted");
+    } catch (cleanupError) {
+      console.error("Temporary file cleanup failed:", cleanupError);
+    }
+  }
+};
 
 export default createSalarySlip;
